@@ -31,3 +31,27 @@ class TestViewer(unittest.TestCase):
         self.assertTrue(any(k[1]==0 for k,r in tiles))
         self.assertTrue(all(0<=x<2**z and 0<=y<2**z for (z,x,y),r in tiles))
 
+    def test_wheel_and_animation(self):
+        app=s.QApplication.instance() or s.QApplication([])
+        w=s.Window()
+        class Wheel:
+            def position(self): return s.QPointF(520,310)
+            def angleDelta(self): return s.QPoint(0,self.delta)
+            def accept(self): pass
+        event=Wheel()
+        event.delta=120
+        w.wheelEvent(event)
+        self.assertTrue(w.manual)
+        self.assertGreater(w.target[2],1)
+        w.running=True
+        w.last_frame-=.02
+        w.frame()
+        w.grab()
+        self.assertGreater(w.view[2],1)
+        event.delta=-120
+        w.wheelEvent(event)
+        self.assertAlmostEqual(w.target[0],0)
+        self.assertAlmostEqual(w.target[1],-8)
+        w.center()
+        self.assertFalse(w.manual)
+        w.close()

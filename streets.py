@@ -32,6 +32,7 @@ class Streets:
         self.net.setCache(cache)
         self.images=OrderedDict()
         self.pending=set()
+        self.arrival={}
         self.errors={}
         self.delay=0
 
@@ -51,7 +52,10 @@ class Streets:
                     self.delay=time.monotonic()+600
             else:
                 self.images[key]=img
-                if len(self.images)>96: self.images.popitem(last=False)
+                self.arrival[key]=time.monotonic()
+                if len(self.images)>96:
+                    old,_=self.images.popitem(last=False)
+                    self.arrival.pop(old,None)
             reply.deleteLater()
         reply.finished.connect(finish)
 
@@ -64,11 +68,21 @@ class Streets:
         for key,rect in visible(x,y,scale,cy,bottom):
             if key in self.images:
                 self.images.move_to_end(key)
+                p.setOpacity(min(1,(now-self.arrival[key])*5))
                 p.drawImage(rect,self.images[key])
+                p.setOpacity(1)
             elif max(self.delay,self.errors.get(key,0))>now:
                 failed=True
             else:
                 missing=True
+                # Keep cached lower-resolution streets visible during a zoom.
+                z,u,v=key
+                for step in range(1,5):
+                    parent=(z-step,u>>step,v>>step)
+                    if parent in self.images:
+                        side=256/(1<<step)
+                        p.drawImage(rect,self.images[parent],QRectF((u%(1<<step))*side,(v%(1<<step))*side,side,side))
+                        break
                 if settled and key not in self.pending and len(self.pending)<3:
                     self.request(key)
         p.restore()

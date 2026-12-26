@@ -91,7 +91,7 @@ def scan():
 from PyQt6.QtCore import *
 from PyQt6.QtGui import *
 from PyQt6.QtWidgets import *
-import time
+import time, math
 from driver_setup import DriverSetup, installed
 from streets import Streets,project,inverse
 
@@ -198,6 +198,10 @@ class Window(QWidget):
         self.network='Automatic network'
         self.place=None
         self.lastMove=0
+        self.manual=False
+        self.reveal=1
+        self.previous=self.city
+        self.last_frame=time.monotonic()
         self.target=[0,-8,1]
 
     def toggle(self):
@@ -226,6 +230,7 @@ class Window(QWidget):
         self.begin_scan()
 
     def begin_scan(self):
+        self.timer.setInterval(16)
         self.reset()
         self.running=True
         self.city='Listening for STUN…'
@@ -256,7 +261,7 @@ class Window(QWidget):
             top=self.counts.most_common(2)
             ip,n=top[0]
             if len(top)>1 and top[1][1]==n:
-                if self.leader and self.target[2]<=32: self.target=[0,-8,1]
+                if self.leader and not self.manual: self.target=[0,-8,1]
                 self.leader=self.point=self.code=self.place=None
                 self.region='—'
                 self.city='No clear leader yet'
@@ -274,50 +279,63 @@ class Window(QWidget):
                 def name(obj): return obj.get('names',{}).get('en')
                 region=name((rec.get('subdivisions') or [{}])[0])
                 self.region=region or 'Unavailable'
-                self.place=None if broad else name(rec.get('city',{}))
+                loc=rec.get('location',{})
+                self.place=None if broad or (loc.get('accuracy_radius') or 0)>50 else name(rec.get('city',{}))
                 self.city=', '.join(dict.fromkeys(filter(None,[self.place or 'City unavailable',region,name(rec.get('country',{}))])))
                 self.code=rec.get('country',{}).get('iso_code')
                 loc=rec.get('location',{})
                 self.point=(loc['longitude'],-loc['latitude']) if self.place and 'longitude' in loc and 'latitude' in loc else None
-                if self.target[2]<=32: self.center()
+                if self.point and (not -180<=self.point[0]<=180 or not -85<=self.point[1]<=85 or self.point==(0,0)):
+                    self.point=None
+                if not self.manual: self.center()
             self.status=f'{ip}    ·    {n:,} packet{"s" if n!=1 else ""}'
 
     def details(self):
+        self.timer.setInterval(16)
         self.open=not self.open
         self.info.setText('Less info   −' if self.open else 'More info   +')
 
     def center(self):
+        self.manual=False
         self.target=[*self.point,8] if self.point else [0,-8,1]
 
     def zoom(self,factor):
+        self.timer.setInterval(16)
         self.target[2]=min(82000,max(1,self.target[2]*factor))
+        self.manual=True
         self.lastMove=time.monotonic()
 
 
     def wheelEvent(self,e):
         if 96<e.position().y()<510-self.drawer*124:
-            factor=1.45**(e.angleDelta().y()/120)
+            steps=e.angleDelta().y()/120 or e.pixelDelta().y()/100
+            factor=1.38**max(-4,min(4,steps))
             old=self.target[2]
             self.zoom(factor)
-            if self.target[2]>old:
+            if self.target[2]!=old:
                 dx=e.position().x()-460
                 dy=e.position().y()-(296-59*self.drawer)
                 delta=(1/old-1/self.target[2])/2.22
                 self.target[0]=wrap(self.target[0]+dx*delta)
                 y=self.target[1]
-                self.target[1]=inverse(project(y)+dy*delta) if old>32 else max(-85,min(85,y+dy*delta))
+                anchor=inverse(project(y)+dy/(old*2.22)) if old>32 else y+dy/(old*2.22)
+                dy/=self.target[2]*2.22
+                self.target[1]=inverse(project(anchor)-dy) if self.target[2]>32 else max(-85,min(85,anchor-dy))
+                e.accept()
 
     def mousePressEvent(self,e):
         if self.view[2]>32 and QRectF(48,470-round(124*self.drawer),206,26).contains(e.position()):
             webbrowser.open('https://www.openstreetmap.org/copyright')
             return
         if 96<e.position().y()<510-self.drawer*124:
+            self.manual=True
             self.drag=e.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
     def mouseMoveEvent(self,e):
         if self.drag is not None:
             d=(self.drag-e.position())/(2.22*self.view[2])
+            self.manual=True
             self.drag=e.position()
             self.view[0]=self.target[0]=wrap(self.view[0]+d.x())
             y=self.view[1]
@@ -330,10 +348,26 @@ class Window(QWidget):
 
     def frame(self):
         self.receive()
-        self.drawer+=(float(self.open)-self.drawer)*.18
+        now=time.monotonic()
+        dt=min(.05,now-self.last_frame)
+        self.last_frame=now
+        if self.city!=self.previous:
+            self.previous=self.city
+            self.reveal=0
+        self.reveal=min(1,self.reveal+dt*3.5)
+        ease=1-math.exp(-15*dt)
+        self.drawer+=(float(self.open)-self.drawer)*ease
         x,y,z=self.view
         tx,ty,tz=self.target
-        self.view=[wrap(x+wrap(tx-x)*.095),y+(ty-y)*.095,z+(tz-z)*.25]
+        # Interpolate inverse scale so the cursor anchor stays still.
+        nz=1/((1-ease)/z+ease/tz)
+        ny=inverse(project(y)+(project(ty)-project(y))*ease) if min(z,tz)>32 else y+(ty-y)*ease
+        self.view=[wrap(x+wrap(tx-x)*ease),ny,nz]
+        moving=abs(tz-nz)>.001*tz or (abs(wrap(tx-x))+abs(ty-y))*nz>.04
+        if not moving: self.view=self.target.copy()
+        active=moving or abs(self.open-self.drawer)>.001 or self.reveal<1 or self.drag is not None
+        interval=16 if active or self.streets.pending else (33 if self.running or self.point or nz>32 else 120)
+        if self.timer.interval()!=interval: self.timer.setInterval(interval)
         self.info.move(738,561-round(124*self.drawer))
         self.update()
 
@@ -356,12 +390,20 @@ class Window(QWidget):
             p.setPen(QColor(color))
             p.drawText(QPointF(x,y),p.fontMetrics().elidedText(str(s),Qt.TextElideMode.ElideRight,width))
         def panel(x,y,w,h,a,b):
-            p.setBrush(gradient(a,b,y,h))
-            p.setPen(QPen(QColor('#48ceecff'),1))
+            glass=gradient(a,b,y,h)
+            glass.setColorAt(.015,QColor('#694e92a9'))
+            glass.setColorAt(.21,QColor(a))
+            p.setBrush(glass)
+            p.setPen(QPen(QColor('#82ceecff'),1))
             p.drawRoundedRect(QRectF(x,y,w,h),26,26)
         glow(120,80,380,'#663390a4')
         glow(840,590,430,'#66374c99')
         phase=time.monotonic()%2/2
+        if self.running:
+            k=phase*2 if phase<.5 else 2-2*phase
+            glow(120+660*k,85,135,'#4931d5ca')
+            p.setPen(QPen(QColor(mint),2))
+            p.drawLine(int(96+660*k),85,int(144+660*k),85)
         def dot(x,y,active):
             p.setBrush(Qt.BrushStyle.NoBrush)
             if active:
@@ -382,9 +424,9 @@ class Window(QWidget):
         x,y,z=self.view
         cy=296-59*self.drawer
         scale=2.22*z
-        online=z>32.01 and self.target[2]>32
+        online=z>32.001
         if online:
-            settled=time.monotonic()-self.lastMove>.22 and abs(z-self.target[2])<self.target[2]*.02 and self.drag is None
+            settled=self.target[2]>32 and time.monotonic()-self.lastMove>.22 and abs(z-self.target[2])<self.target[2]*.02 and self.drag is None
             detail=self.streets.draw(p,x,y,scale,cy,505-round(124*self.drawer),settled)
         else:
             p.save()
@@ -449,10 +491,14 @@ class Window(QWidget):
         else:
             text(58,133,'LIVE   /   STUN' if self.running else 'UDP   /   STUN',12,mint,True)
         top=505-round(124*self.drawer)
-        panel(32,top,856,128+round(124*self.drawer),'#f02b465e','#fa121e32')
+        panel(32,top,856,128+round(124*self.drawer),'#db28435d','#f20e192e')
         text(58,top+29,'NETWORK ESTIMATE   /   MOST FREQUENT PUBLIC IP',11,mint,True)
+        p.save()
+        p.setOpacity(1-(1-self.reveal)**3)
+        p.translate(0,10*(1-self.reveal)**3)
         text(58,top+68,self.city,27,'white',True,650)
         text(58,top+99,self.status,16,'#c6deea',False,650)
+        p.restore()
         p.save()
         p.setClipRect(40,top+116,838,510-top)
         p.setPen(QColor('#405e7486'))
@@ -461,7 +507,7 @@ class Window(QWidget):
             xx=58+i*205
             text(xx,top+149,title,13)
             text(xx,top+178,value,18,'white',True,195)
-        text(58,top+220,'City estimates can point to a relay or provider. Locations are looked up offline.',14,'#b3d2df',False,800)
+        text(58,top+220,'IP results may show a provider or relay. Street detail does not improve IP accuracy.',14,'#b3d2df',False,800)
         p.restore()
         text(43,661,'Scroll to zoom   ·   Drag to pan   ·   Online streets above 32×',12)
         text(565,661,'Estimated city   ·   DB-IP City Lite   /   Natural Earth',12)
@@ -485,6 +531,3 @@ if __name__=='__main__':
     if getattr(sys,"frozen",False):
         w.updates=Updates(w)
     sys.exit(app.exec())
-
-
-

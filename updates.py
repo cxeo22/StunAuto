@@ -12,7 +12,7 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QMessageBox
 
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 REPO = "cxeo22/StunAuto"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 HOME = f"https://github.com/{REPO}/releases"
@@ -142,5 +142,3 @@ class Updates(QObject):
     def error(self):
         self.window.setWindowTitle("STUN Map • "+VERSION)
         QMessageBox.warning(self.window,"Update unavailable","Could not install the verified update. Download manually from "+HOME)
-
-
