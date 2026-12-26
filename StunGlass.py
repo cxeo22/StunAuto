@@ -92,6 +92,7 @@ from PyQt6.QtCore import *
 from PyQt6.QtGui import *
 from PyQt6.QtWidgets import *
 import time
+from driver_setup import DriverSetup, installed
 from streets import Streets,project,inverse
 
 stop=threading.Event()
@@ -169,6 +170,12 @@ class Window(QWidget):
         self.button('+',820,126,42,lambda:self.zoom(1.5))
         self.button('−',820,176,42,lambda:self.zoom(1/1.5))
         self.button('◎',820,226,42,self.center).setToolTip('Recenter map')
+        self.setup=DriverSetup(self)
+        self.setup.progress.connect(self.setup_progress)
+        self.setup.finished.connect(self.setup_finished)
+        if not installed():
+            self.city='First-time setup'
+            self.status='Scan downloads and opens the official Npcap driver installer.'
         self.streets=Streets(self)
         self.timer=QTimer(self)
         self.timer.timeout.connect(self.frame)
@@ -198,6 +205,27 @@ class Window(QWidget):
             stop.set()
             self.start.setEnabled(False)
             return
+        if not installed():
+            self.start.setEnabled(False)
+            self.start.setText('Setting up…')
+            self.city='Setting up Npcap'
+            self.setup.start()
+            return
+        self.begin_scan()
+
+    def setup_progress(self,message):
+        self.status=message
+
+    def setup_finished(self,error):
+        self.start.setEnabled(True)
+        if error:
+            self.start.setText('Retry')
+            self.city='Npcap required'
+            self.status=error
+            return
+        self.begin_scan()
+
+    def begin_scan(self):
         self.reset()
         self.running=True
         self.city='Listening for STUN…'
