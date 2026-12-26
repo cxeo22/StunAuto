@@ -4,7 +4,11 @@
 
 Install [Npcap](https://npcap.com/) separately. Save the EXE in a writable folder, open it and press Scan. Only use this on networks you have permission to monitor.
 
-The app selects a network interface using the Windows routing table. It displays the most frequent public endpoint in UDP STUN packets after at least three matches and a unique lead. A server, VPN, relay or provider may be shown. IP locations are estimates and cannot locate a person. Captured addresses stay local.
+The app selects a network interface using the Windows routing table. It displays the most frequent public endpoint in UDP STUN packets on the first packet and estimates a location after two matches and a unique lead. A server, VPN, relay or provider may be shown. IP locations are estimates and cannot locate a person. Captured addresses stay local. As a conservative display rule, the app hides cities for database ranges broader than IPv4 /24 or IPv6 /48. Range size does not measure location accuracy.
+
+## Street maps
+
+Zoom above 32× to browse online [OpenStreetMap](https://www.openstreetmap.org/copyright) streets and place names. The tile provider receives your connection IP and the area viewed. Street maps have no endpoint pin. Zoom out to return to offline maps. Availability and label coverage vary by area.
 
 ## Updates
 

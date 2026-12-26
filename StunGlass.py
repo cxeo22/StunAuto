@@ -55,7 +55,7 @@ def devices():
 
 def live(device,label):
     err=c.create_string_buffer(256)
-    h=lib.pcap_open_live(device,65535,0,100,err)
+    h=lib.pcap_open_live(device,65535,0,20,err)
     if not h: raise RuntimeError(err.value)
     try:
         if lib.pcap_setnonblock(h,1,err): raise RuntimeError(err.value)
@@ -66,7 +66,7 @@ def live(device,label):
         while not stop.is_set():
             n=lib.pcap_next_ex(h,c.byref(hdr),c.byref(data))
             if n<0: raise RuntimeError('Capture interrupted. Check adapter.')
-            if n==0: stop.wait(.04)
+            if n==0: stop.wait(.008)
             else: yield c.string_at(data,c.c_uint.from_address(hdr.value+8).value),link
     finally: lib.pcap_close(h)
 
@@ -92,6 +92,7 @@ from PyQt6.QtCore import *
 from PyQt6.QtGui import *
 from PyQt6.QtWidgets import *
 import time
+from streets import Streets,project,inverse
 
 stop=threading.Event()
 events=queue.Queue(10000)
@@ -168,6 +169,7 @@ class Window(QWidget):
         self.button('+',820,126,42,lambda:self.zoom(1.5))
         self.button('−',820,176,42,lambda:self.zoom(1/1.5))
         self.button('◎',820,226,42,self.center).setToolTip('Recenter map')
+        self.streets=Streets(self)
         self.timer=QTimer(self)
         self.timer.timeout.connect(self.frame)
         self.timer.start(16)
@@ -188,6 +190,7 @@ class Window(QWidget):
         self.status='Press Scan to use your active network'
         self.network='Automatic network'
         self.place=None
+        self.lastMove=0
         self.target=[0,-8,1]
 
     def toggle(self):
@@ -224,25 +227,31 @@ class Window(QWidget):
             if not self.counts: continue
             top=self.counts.most_common(2)
             ip,n=top[0]
-            if n<3 or (len(top)>1 and top[1][1]==n):
-                if self.leader: self.target=[0,-8,1]
+            if len(top)>1 and top[1][1]==n:
+                if self.leader and self.target[2]<=32: self.target=[0,-8,1]
                 self.leader=self.point=self.code=self.place=None
                 self.region='—'
                 self.city='No clear leader yet'
-                self.status='Waiting for three matching packets and a unique leader' if n<3 else 'Multiple IPs tied for first'
+                self.status='Multiple IPs tied for first'
+                continue
+            if n==1:
+                self.city='First packet • Waiting for a repeat'
+                self.status=str(ip)
                 continue
             if ip!=self.leader:
                 self.leader=ip
-                rec=db.get(str(ip)) or {}
+                rec,prefix=db.get_with_prefix_len(str(ip))
+                rec=rec or {}
+                broad=prefix < (24 if ip.version==4 else 48)
                 def name(obj): return obj.get('names',{}).get('en')
                 region=name((rec.get('subdivisions') or [{}])[0])
                 self.region=region or 'Unavailable'
-                self.place=name(rec.get('city',{}))
+                self.place=None if broad else name(rec.get('city',{}))
                 self.city=', '.join(dict.fromkeys(filter(None,[self.place or 'City unavailable',region,name(rec.get('country',{}))])))
                 self.code=rec.get('country',{}).get('iso_code')
                 loc=rec.get('location',{})
                 self.point=(loc['longitude'],-loc['latitude']) if self.place and 'longitude' in loc and 'latitude' in loc else None
-                self.center()
+                if self.target[2]<=32: self.center()
             self.status=f'{ip}    ·    {n:,} packet{"s" if n!=1 else ""}'
 
     def details(self):
@@ -253,14 +262,27 @@ class Window(QWidget):
         self.target=[*self.point,8] if self.point else [0,-8,1]
 
     def zoom(self,factor):
-        self.target[2]=min(32,max(1,self.target[2]*factor))
+        self.target[2]=min(82000,max(1,self.target[2]*factor))
+        self.lastMove=time.monotonic()
 
 
     def wheelEvent(self,e):
         if 96<e.position().y()<510-self.drawer*124:
-            self.zoom(1.25**(e.angleDelta().y()/120))
+            factor=1.45**(e.angleDelta().y()/120)
+            old=self.target[2]
+            self.zoom(factor)
+            if self.target[2]>old:
+                dx=e.position().x()-460
+                dy=e.position().y()-(296-59*self.drawer)
+                delta=(1/old-1/self.target[2])/2.22
+                self.target[0]=wrap(self.target[0]+dx*delta)
+                y=self.target[1]
+                self.target[1]=inverse(project(y)+dy*delta) if old>32 else max(-85,min(85,y+dy*delta))
 
     def mousePressEvent(self,e):
+        if self.view[2]>32 and QRectF(48,470-round(124*self.drawer),206,26).contains(e.position()):
+            webbrowser.open('https://www.openstreetmap.org/copyright')
+            return
         if 96<e.position().y()<510-self.drawer*124:
             self.drag=e.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -270,7 +292,9 @@ class Window(QWidget):
             d=(self.drag-e.position())/(2.22*self.view[2])
             self.drag=e.position()
             self.view[0]=self.target[0]=wrap(self.view[0]+d.x())
-            self.view[1]=self.target[1]=max(-90,min(90,self.view[1]+d.y()))
+            y=self.view[1]
+            self.view[1]=self.target[1]=inverse(project(y)+d.y()) if self.view[2]>32 else max(-85,min(85,y+d.y()))
+            self.lastMove=time.monotonic()
 
     def mouseReleaseEvent(self,e):
         self.drag=None
@@ -281,7 +305,7 @@ class Window(QWidget):
         self.drawer+=(float(self.open)-self.drawer)*.18
         x,y,z=self.view
         tx,ty,tz=self.target
-        self.view=[wrap(x+wrap(tx-x)*.095),y+(ty-y)*.095,z+(tz-z)*.095]
+        self.view=[wrap(x+wrap(tx-x)*.095),y+(ty-y)*.095,z+(tz-z)*.25]
         self.info.move(738,561-round(124*self.drawer))
         self.update()
 
@@ -330,61 +354,72 @@ class Window(QWidget):
         x,y,z=self.view
         cy=296-59*self.drawer
         scale=2.22*z
-        p.save()
-        p.translate(460,cy)
-        p.scale(scale,scale)
-        # Repeat only the worlds intersecting the viewport.
-        for offset in (-360,0,360):
-            if abs(offset-x)>180+428/scale: continue
+        online=z>32.01 and self.target[2]>32
+        if online:
+            settled=time.monotonic()-self.lastMove>.22 and abs(z-self.target[2])<self.target[2]*.02 and self.drag is None
+            detail=self.streets.draw(p,x,y,scale,cy,505-round(124*self.drawer),settled)
+        else:
             p.save()
-            p.translate(offset-x,-y)
-            p.setPen(QPen(QColor('#1958c8e0'),0))
-            for i in range(-180,181,15): p.drawLine(i,-90,i,90)
-            for i in range(-90,91,15): p.drawLine(-180,i,180,i)
-            p.setPen(QPen(QColor('#142f44'),0))
-            for code,path in self.paths:
-                p.setBrush(QColor('#419c99' if code==self.code else '#34576c'))
-                p.drawPath(path)
-            visible=QRectF(x-offset-430/scale,y-240/scale,860/scale,580/scale)
-            for layer,paths in enumerate(self.layers):
-                if not layer and z<2: continue
-                p.setPen(QPen(QColor('#829aafba' if not layer else '#17374b'),0))
-                p.setBrush(Qt.BrushStyle.NoBrush if not layer else QColor('#123048'))
-                for bounds,path in paths:
-                    if visible.intersects(bounds): p.drawPath(path)
+            p.translate(460,cy)
+            p.scale(scale,scale)
+            # Repeat only the worlds intersecting the viewport.
+            for offset in (-360,0,360):
+                if abs(offset-x)>180+428/scale: continue
+                p.save()
+                p.translate(offset-x,-y)
+                p.setPen(QPen(QColor('#1958c8e0'),0))
+                for i in range(-180,181,15): p.drawLine(i,-90,i,90)
+                for i in range(-90,91,15): p.drawLine(-180,i,180,i)
+                p.setPen(QPen(QColor('#142f44'),0))
+                for code,path in self.paths:
+                    p.setBrush(QColor('#419c99' if code==self.code else '#34576c'))
+                    p.drawPath(path)
+                visible=QRectF(x-offset-430/scale,y-240/scale,860/scale,580/scale)
+                for layer,paths in enumerate(self.layers):
+                    if not layer and z<2: continue
+                    p.setPen(QPen(QColor('#829aafba' if not layer else '#17374b'),0))
+                    p.setBrush(Qt.BrushStyle.NoBrush if not layer else QColor('#123048'))
+                    for bounds,path in paths:
+                        if visible.intersects(bounds): p.drawPath(path)
+                p.restore()
             p.restore()
+            occupied=[QRectF(32,90,145,58),QRectF(803,100,80,182)]
+            def label(name,px,py,selected=False):
+                if not (42<px<875 and 112<py<490-self.drawer*124): return
+                font=QFont("Segoe UI")
+                font.setPixelSize(13)
+                font.setBold(selected)
+                width=QFontMetrics(font).horizontalAdvance(name)+20
+                left=px+8 if px+width<875 else px-width
+                box=QRectF(left,py-12,width,24)
+                if not selected and any(box.intersects(r) for r in occupied): return
+                occupied.append(box.adjusted(-10,-4,10,4))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor('#ca0c2031'))
+                p.drawRoundedRect(box,8,8)
+                p.setBrush(QColor(mint if selected else '#ccddec'))
+                p.drawEllipse(QPointF(px,py),2,2)
+                text(left+8,py+5,name,13,mint if selected else '#e4f1ff',selected)
+            if self.point:
+                label(self.place,460+wrap(self.point[0]-x)*scale,cy+(self.point[1]-y)*scale,True)
+            for pop,name,u,v in cities:
+                if pop<8500000/z**2: break
+                if name!=self.place and abs(v+y)*scale<240:
+                    label(name,460+wrap(u-x)*scale,cy+(-v-y)*scale)
+            for offset in (-360,0,360) if self.point else ():
+                px=460+(self.point[0]+offset-x)*scale
+                if not -45<px<965: continue
+                py=cy+(self.point[1]-y)*scale
+                glow(px,py,45,'#ad2ae2b7')
+                dot(px,py,True)
         p.restore()
-        occupied=[QRectF(32,90,145,58),QRectF(803,100,80,182)]
-        def label(name,px,py,selected=False):
-            if not (42<px<875 and 112<py<490-self.drawer*124): return
-            font=QFont("Segoe UI")
-            font.setPixelSize(13)
-            font.setBold(selected)
-            width=QFontMetrics(font).horizontalAdvance(name)+20
-            left=px+8 if px+width<875 else px-width
-            box=QRectF(left,py-12,width,24)
-            if not selected and any(box.intersects(r) for r in occupied): return
-            occupied.append(box.adjusted(-10,-4,10,4))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor('#ca0c2031'))
-            p.drawRoundedRect(box,8,8)
-            p.setBrush(QColor(mint if selected else '#ccddec'))
-            p.drawEllipse(QPointF(px,py),2,2)
-            text(left+8,py+5,name,13,mint if selected else '#e4f1ff',selected)
-        if self.point:
-            label(self.place,460+wrap(self.point[0]-x)*scale,cy+(self.point[1]-y)*scale,True)
-        for pop,name,u,v in cities:
-            if pop<8500000/z**2: break
-            if name!=self.place and abs(v+y)*scale<240:
-                label(name,460+wrap(u-x)*scale,cy+(-v-y)*scale)
-        for offset in (-360,0,360) if self.point else ():
-            px=460+(self.point[0]+offset-x)*scale
-            if not -45<px<965: continue
-            py=cy+(self.point[1]-y)*scale
-            glow(px,py,45,'#ad2ae2b7')
-            dot(px,py,True)
-        p.restore()
-        text(58,133,'LIVE   /   STUN' if self.running else 'UDP   /   STUN',12,mint,True)
+        if online:
+            p.fillRect(48,108,378,32,QColor('#ed102036'))
+            text(56,129,detail,13,mint,True)
+            p.fillRect(48,top_y:=470-round(124*self.drawer),206,26,QColor('#ed102036'))
+            text(56,top_y+18,'© OpenStreetMap contributors',12,'white',True)
+        else:
+            text(58,133,'LIVE   /   STUN' if self.running else 'UDP   /   STUN',12,mint,True)
         top=505-round(124*self.drawer)
         panel(32,top,856,128+round(124*self.drawer),'#f02b465e','#fa121e32')
         text(58,top+29,'NETWORK ESTIMATE   /   MOST FREQUENT PUBLIC IP',11,mint,True)
@@ -400,7 +435,7 @@ class Window(QWidget):
             text(xx,top+178,value,18,'white',True,195)
         text(58,top+220,'City estimates can point to a relay or provider. Locations are looked up offline.',14,'#b3d2df',False,800)
         p.restore()
-        text(43,661,'Scroll to zoom   ·   Drag to pan',12)
+        text(43,661,'Scroll to zoom   ·   Drag to pan   ·   Online streets above 32×',12)
         text(565,661,'Estimated city   ·   DB-IP City Lite   /   Natural Earth',12)
         p.end()
 
@@ -422,5 +457,6 @@ if __name__=='__main__':
     if getattr(sys,"frozen",False):
         w.updates=Updates(w)
     sys.exit(app.exec())
+
 
 
