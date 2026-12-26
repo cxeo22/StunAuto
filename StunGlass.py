@@ -191,7 +191,7 @@ class Window(QWidget):
     def reset(self):
         self.counts=Counter()
         self.total=0
-        self.leader=self.point=self.code=None
+        self.leader=self.focus_area=self.point=self.code=None
         self.city='Ready to scan'
         self.region='—'
         self.status='Press Scan to use your active network'
@@ -262,7 +262,7 @@ class Window(QWidget):
             ip,n=top[0]
             if len(top)>1 and top[1][1]==n:
                 if self.leader and not self.manual: self.target=[0,-8,1]
-                self.leader=self.point=self.code=self.place=None
+                self.leader=self.focus_area=self.point=self.code=self.place=None
                 self.region='—'
                 self.city='No clear leader yet'
                 self.status='Multiple IPs tied for first'
@@ -280,12 +280,18 @@ class Window(QWidget):
                 region=name((rec.get('subdivisions') or [{}])[0])
                 self.region=region or 'Unavailable'
                 loc=rec.get('location',{})
-                self.place=None if broad or (loc.get('accuracy_radius') or 0)>50 else name(rec.get('city',{}))
-                self.city=', '.join(dict.fromkeys(filter(None,[self.place or 'City unavailable',region,name(rec.get('country',{}))])))
+                self.place=name(rec.get('city',{}))
+                coarse=broad or (loc.get('accuracy_radius') or 0)>50
+                city=f'{self.place} area' if self.place and coarse else self.place
+                country=name(rec.get('country',{}))
+                self.city=', '.join(dict.fromkeys(filter(None,[city,region,country]))) or 'No network location on record'
                 self.code=rec.get('country',{}).get('iso_code')
                 loc=rec.get('location',{})
                 self.point=(loc['longitude'],-loc['latitude']) if self.place and 'longitude' in loc and 'latitude' in loc else None
                 if self.point and (not -180<=self.point[0]<=180 or not -85<=self.point[1]<=85 or self.point==(0,0)):
+                    self.point=None
+                self.focus_area=self.point
+                if coarse:
                     self.point=None
                 if not self.manual: self.center()
             self.status=f'{ip}    ·    {n:,} packet{"s" if n!=1 else ""}'
@@ -297,7 +303,7 @@ class Window(QWidget):
 
     def center(self):
         self.manual=False
-        self.target=[*self.point,8] if self.point else [0,-8,1]
+        self.target=[*self.focus_area,8 if self.point else 5] if self.focus_area else [0,-8,1]
 
     def zoom(self,factor):
         self.timer.setInterval(16)
@@ -474,7 +480,7 @@ class Window(QWidget):
                 label(self.place,460+wrap(self.point[0]-x)*scale,cy+(self.point[1]-y)*scale,True)
             for pop,name,u,v in cities:
                 if pop<8500000/z**2: break
-                if name!=self.place and abs(v+y)*scale<240:
+                if (not self.point or name!=self.place) and abs(v+y)*scale<240:
                     label(name,460+wrap(u-x)*scale,cy+(-v-y)*scale)
             for offset in (-360,0,360) if self.point else ():
                 px=460+(self.point[0]+offset-x)*scale

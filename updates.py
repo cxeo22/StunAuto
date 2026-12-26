@@ -12,7 +12,7 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QMessageBox
 
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 REPO = "cxeo22/StunAuto"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 HOME = f"https://github.com/{REPO}/releases"
