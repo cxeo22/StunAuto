@@ -1,0 +1,5 @@
+__pycache__/
+*.mmdb
+build/
+dist/
+.venv/

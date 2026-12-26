@@ -1,0 +1,5 @@
+dpkt==1.9.8
+maxminddb==3.3.0
+PyQt6==6.10.0
+PyQt6-Qt6==6.10.0
+pyinstaller==6.22.3
